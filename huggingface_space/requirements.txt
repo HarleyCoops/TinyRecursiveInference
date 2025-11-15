@@ -1,0 +1,12 @@
+# Hugging Face Space requirements
+# Minimal dependencies for inference only
+
+gradio>=4.0.0
+torch>=2.0.0
+numpy>=1.24.0
+omegaconf>=2.3.0
+pydantic>=2.0.0
+einops>=0.7.0
+huggingface_hub>=0.20.0
+Pillow>=10.0.0
+matplotlib>=3.7.0

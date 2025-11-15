@@ -1,0 +1,83 @@
+version: '3.8'
+
+services:
+  # Training service with GPU support
+  training:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: training
+    image: tinyrecursiveinference:training
+    container_name: tri-training
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - WANDB_API_KEY=${WANDB_API_KEY}
+      - HUGGINGFACE_TOKEN=${HUGGINGFACE_TOKEN}
+      - WANDB_PROJECT=tiny-recursive-models
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./config:/workspace/config
+    shm_size: '16gb'
+    ipc: host
+    command: >
+      torchrun --nproc-per-node=4 pretrain.py
+      arch=trm
+      data_paths="[data/arc1concept-aug-1000]"
+      arch.L_layers=2 arch.H_cycles=3 arch.L_cycles=4
+      +run_name=docker-training
+      ema=True
+
+  # Inference service (CPU-only, lightweight)
+  inference:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: inference
+    image: tinyrecursiveinference:inference
+    container_name: tri-inference
+    ports:
+      - "7860:7860"
+    environment:
+      - HUGGINGFACE_TOKEN=${HUGGINGFACE_TOKEN}
+    volumes:
+      - ./checkpoints:/workspace/checkpoints:ro
+      - ./data:/workspace/data:ro
+    command: >
+      python -m tiny_recursive_inference.gradio_app
+      checkpoints/your-model-dir
+      --server-name 0.0.0.0
+      --server-port 7860
+
+  # Development service with Jupyter
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    image: tinyrecursiveinference:dev
+    container_name: tri-dev
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - WANDB_API_KEY=${WANDB_API_KEY}
+      - HUGGINGFACE_TOKEN=${HUGGINGFACE_TOKEN}
+    volumes:
+      - .:/workspace
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+    ports:
+      - "8888:8888"  # Jupyter
+      - "6006:6006"  # TensorBoard
+      - "7860:7860"  # Gradio
+    shm_size: '16gb'
+    ipc: host
+    command: >
+      jupyter lab
+      --ip=0.0.0.0
+      --port=8888
+      --no-browser
+      --allow-root
+      --NotebookApp.token=''
+      --NotebookApp.password=''

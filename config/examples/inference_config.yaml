@@ -1,0 +1,90 @@
+# Example TinyRecursiveInference Pipeline Configuration
+#
+# This configuration orchestrates the full pipeline:
+# 1. Dataset publishing to Hugging Face Hub
+# 2. Training with distributed PyTorch DDP
+# 3. Model checkpoint publishing to Hugging Face Hub
+#
+# Usage:
+#   python scripts/run_full_pipeline.py --config config/examples/inference_config.yaml
+
+project_root: "."
+
+# ============================================================================
+# Dataset Publishing Configuration
+# ============================================================================
+dataset:
+  # Local path to prepared dataset directory
+  local_path: "data/arc1concept-aug-1000"
+
+  # Hugging Face dataset repository ID (username/dataset-name)
+  repo_id: "your-username/arc1concept-aug-1000"
+
+  # Make repository private
+  private: true
+
+  # Optional: Custom README for dataset (auto-generated if not provided)
+  readme_path: null
+
+  # Commit message for dataset upload
+  commit_message: "Upload ARC-AGI-1 concept dataset with 1000 augmentations"
+
+# ============================================================================
+# Training Configuration
+# ============================================================================
+training:
+  # Directory where checkpoints will be saved
+  checkpoint_dir: "checkpoints/arc1concept-aug-1000/experiment-1"
+
+  # Use torchrun for multi-GPU training
+  use_torchrun: true
+
+  # Number of GPUs to use (set to 1 for single GPU)
+  nproc_per_node: 4
+
+  # Hydra configuration overrides for pretrain.py
+  overrides:
+    - "arch=trm"
+    - "data_paths=[data/arc1concept-aug-1000]"
+    - "arch.L_layers=2"
+    - "arch.H_cycles=3"
+    - "arch.L_cycles=4"
+    - "+run_name=arc1concept-experiment-1"
+    - "ema=True"
+    - "epochs=100000"
+    - "eval_interval=10000"
+    - "checkpoint_every_eval=True"
+    - "lr=1e-4"
+    - "puzzle_emb_lr=1e-2"
+
+  # Environment variables for training
+  env:
+    WANDB_PROJECT: "tiny-recursive-models"
+    # Add your WANDB_API_KEY and HUGGINGFACE_TOKEN in .env file
+
+# ============================================================================
+# Model Publishing Configuration
+# ============================================================================
+model:
+  # Checkpoint directory to publish (same as training.checkpoint_dir)
+  checkpoint_dir: "checkpoints/arc1concept-aug-1000/experiment-1"
+
+  # Hugging Face model repository ID (username/model-name)
+  repo_id: "your-username/trm-arc1concept"
+
+  # Make repository private
+  private: false  # Set to true for private models
+
+  # Optional: Custom README for model (auto-generated if not provided)
+  readme_path: null
+
+  # Commit message for model upload
+  commit_message: "Upload TRM checkpoint for ARC-AGI-1 concept dataset"
+
+  # Optional: Reference to dataset repository
+  dataset_repo_id: "your-username/arc1concept-aug-1000"
+
+  # Optional: Evaluation metrics to include in model card
+  eval_metrics:
+    accuracy: 0.45
+    loss: 0.23

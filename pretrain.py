@@ -232,34 +232,133 @@ def init_train_state(config: PretrainConfig, train_metadata: PuzzleDatasetMetada
     )
 
 
-def save_train_state(config: PretrainConfig, train_state: TrainState):
-    # FIXME: Only saved model.
+def save_train_state(config: PretrainConfig, train_state: TrainState, ema_helper=None):
+    """
+    Save complete training checkpoint including model, optimizers, and training state.
+
+    Args:
+        config: Training configuration
+        train_state: Current training state
+        ema_helper: Optional EMA helper for saving EMA weights
+    """
     if config.checkpoint_path is None:
         return
 
     os.makedirs(config.checkpoint_path, exist_ok=True)
-    torch.save(train_state.model.state_dict(), os.path.join(config.checkpoint_path, f"step_{train_state.step}"))
+
+    # Prepare checkpoint dictionary with complete training state
+    checkpoint = {
+        'model_state_dict': train_state.model.state_dict(),
+        'step': train_state.step,
+        'total_steps': train_state.total_steps,
+        'config': config.model_dump(),  # Save full config for reproducibility
+    }
+
+    # Save optimizer states
+    for i, optimizer in enumerate(train_state.optimizers):
+        checkpoint[f'optimizer_{i}_state_dict'] = optimizer.state_dict()
+
+    # Save EMA state if present
+    if ema_helper is not None:
+        checkpoint['ema_state_dict'] = ema_helper.state_dict()
+        checkpoint['ema_rate'] = config.ema_rate
+        checkpoint['used_ema'] = True
+    else:
+        checkpoint['used_ema'] = False
+
+    # Save RNG states for reproducibility
+    checkpoint['rng_state'] = {
+        'torch': torch.get_rng_state(),
+        'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+    }
+
+    # Save checkpoint
+    checkpoint_path = os.path.join(config.checkpoint_path, f"step_{train_state.step}.pt")
+    torch.save(checkpoint, checkpoint_path)
+
+    # Also save a "latest" symlink or copy for easy resumption
+    latest_path = os.path.join(config.checkpoint_path, "checkpoint_latest.pt")
+    if os.path.exists(latest_path):
+        os.remove(latest_path)
+    shutil.copy(checkpoint_path, latest_path)
+
+    print(f"Saved checkpoint to {checkpoint_path}")
 
 
-def load_checkpoint(model: nn.Module, config: PretrainConfig):
-    if config.load_checkpoint is not None:
-        print(f"Loading checkpoint {config.load_checkpoint}")
+def load_checkpoint(model: nn.Module, config: PretrainConfig, train_state=None, ema_helper=None):
+    """
+    Load checkpoint with support for both legacy (state_dict only) and new (complete checkpoint) formats.
 
-        # Load state dict
-        state_dict = torch.load(config.load_checkpoint, map_location="cuda")
+    Args:
+        model: Model to load weights into
+        config: Training configuration
+        train_state: Optional training state to restore (optimizers, step count, etc.)
+        ema_helper: Optional EMA helper to restore EMA state
 
-        # Resize and reset puzzle emb if needed
-        puzzle_emb_name = "_orig_mod.model.inner.puzzle_emb.weights"
-        expected_shape: torch.Size = model.model.puzzle_emb.weights.shape  # type: ignore
-        if puzzle_emb_name in state_dict:
-            puzzle_emb = state_dict[puzzle_emb_name]
-            if puzzle_emb.shape != expected_shape:
-                print(f"Resetting puzzle embedding as shape is different. Found {puzzle_emb.shape}, Expected {expected_shape}")
-                # Re-initialize using mean
-                state_dict[puzzle_emb_name] = (
-                    torch.mean(puzzle_emb, dim=0, keepdim=True).expand(expected_shape).contiguous()
-                )
-        model.load_state_dict(state_dict, assign=True)
+    Returns:
+        start_step: Step number to resume from (0 if legacy checkpoint or not resuming)
+    """
+    if config.load_checkpoint is None:
+        return 0
+
+    print(f"Loading checkpoint {config.load_checkpoint}")
+
+    # Load checkpoint
+    checkpoint = torch.load(config.load_checkpoint, map_location="cuda")
+
+    # Determine checkpoint format
+    if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+        # New format: complete checkpoint
+        state_dict = checkpoint['model_state_dict']
+        start_step = checkpoint.get('step', 0)
+
+        # Load optimizer states if resuming training
+        if train_state is not None:
+            for i, optimizer in enumerate(train_state.optimizers):
+                opt_key = f'optimizer_{i}_state_dict'
+                if opt_key in checkpoint:
+                    optimizer.load_state_dict(checkpoint[opt_key])
+                    print(f"  Loaded optimizer {i} state")
+
+        # Load EMA state if present
+        if ema_helper is not None and checkpoint.get('used_ema', False):
+            if 'ema_state_dict' in checkpoint:
+                ema_helper.load_state_dict(checkpoint['ema_state_dict'])
+                print(f"  Loaded EMA state")
+
+        # Restore RNG states for reproducibility
+        if 'rng_state' in checkpoint and train_state is not None:
+            rng_state = checkpoint['rng_state']
+            if 'torch' in rng_state:
+                torch.set_rng_state(rng_state['torch'])
+            if 'cuda' in rng_state and rng_state['cuda'] is not None:
+                torch.cuda.set_rng_state_all(rng_state['cuda'])
+            print(f"  Restored RNG states")
+
+        print(f"  Resuming from step {start_step}")
+
+    else:
+        # Legacy format: state_dict only
+        state_dict = checkpoint
+        start_step = 0
+        print("  Legacy checkpoint format (state_dict only)")
+
+    # Resize and reset puzzle emb if needed
+    puzzle_emb_name = "_orig_mod.model.inner.puzzle_emb.weights"
+    expected_shape: torch.Size = model.model.puzzle_emb.weights.shape  # type: ignore
+    if puzzle_emb_name in state_dict:
+        puzzle_emb = state_dict[puzzle_emb_name]
+        if puzzle_emb.shape != expected_shape:
+            print(f"  Resizing puzzle embedding: {puzzle_emb.shape} -> {expected_shape}")
+            # Re-initialize using mean
+            state_dict[puzzle_emb_name] = (
+                torch.mean(puzzle_emb, dim=0, keepdim=True).expand(expected_shape).contiguous()
+            )
+
+    # Load model weights
+    model.load_state_dict(state_dict, assign=True)
+
+    return start_step
 
 
 def compute_lr(base_lr: float, config: PretrainConfig, train_state: TrainState):
@@ -639,7 +738,8 @@ def launch(hydra_config: DictConfig):
             if RANK == 0:
                 print("SAVE CHECKPOINT")
             if RANK == 0 and (config.checkpoint_every_eval or (_iter_id == total_iters - 1)):
-                save_train_state(config, train_state_eval)
+                # Save the training state (not eval state) with EMA helper
+                save_train_state(config, train_state, ema_helper=ema_helper)
 
             if config.ema:
                 del train_state_eval

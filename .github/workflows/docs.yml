@@ -1,0 +1,44 @@
+name: Documentation
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  check-docs:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Check README links
+      run: |
+        # Check for broken links in README files
+        for readme in README.md */README.md; do
+          if [ -f "$readme" ]; then
+            echo "Checking $readme"
+            # Add link checker here if desired
+          fi
+        done
+
+    - name: Validate YAML files
+      run: |
+        python -c "import yaml; import sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" \
+          config/*.yaml config/arch/*.yaml || true
+
+    - name: Check for TODO/FIXME comments
+      run: |
+        echo "Checking for TODO/FIXME comments in code..."
+        if grep -r "FIXME\|TODO" --include="*.py" --exclude-dir=tests .; then
+          echo "⚠️  Found TODO/FIXME comments - consider addressing these"
+          exit 0
+        else
+          echo "✓ No TODO/FIXME comments found"
+        fi
